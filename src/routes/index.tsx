@@ -5,18 +5,18 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { CustomerChoices, CustomerLedger, DraftCard, ReminderPreview, SummaryModal } from '@/components/ledger-panels';
-import { DemoDialog, IconControl, SettingsDialog } from '@/components/counter-controls';
+import { AlwaysListenControl, DemoDialog, IconControl, SettingsDialog } from '@/components/counter-controls';
 import { VoiceTrigger, VoiceWave } from '@/components/voice-station';
 import { useVoice } from '@/hooks/use-voice';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { extractAmount, matchCustomers, parseHinglish, type ParseResult } from '@/lib/hinglishParser';
-import { balance, commitDraft, dayKey, money, readLedger, seedLedger, STORAGE_KEY, totals, type Customer, type Draft, type Ledger } from '@/lib/ledger';
+import { extractAmount, matchCustomers, parseHinglish, stripWakeWord, type ParseResult } from '@/lib/hinglishParser';
+import { addDays, balance, commitDraft, dayKey, money, readLedger, seedLedger, STORAGE_KEY, totals, type Customer, type Draft, type Ledger } from '@/lib/ledger';
 
 export const Route = createFileRoute('/')({
   head: () => ({ meta: [
-    { title: 'Bol Khata — Voice Udhaar Ledger' },
+    { title: 'Munshi ji — Voice Udhaar Ledger' },
     { name: 'description', content: 'A hands-free credit ledger for Indian shopkeepers. Track udhaar, collect payments, and review your daily hisaab — all on your device.' },
-    { property: 'og:title', content: 'Bol Khata — Your shop’s voice ledger' },
+    { property: 'og:title', content: 'Munshi ji — Your shop’s voice ledger' },
     { property: 'og:description', content: 'Speak your hisaab. Confirm every entry. Keep customer balances safely on your device, without a login.' },
     { property: 'og:type', content: 'website' },
     { name: 'twitter:card', content: 'summary_large_image' },
@@ -33,7 +33,7 @@ const utterances = [
   'Aaj ka hisaab batao',
 ];
 type Phase = 'IDLE' | 'PROCESSING' | 'CONFIRMING' | 'SAVED' | 'ERROR';
-function Index() {
+export function Index() {
   const [ledger, setLedger] = useState<Ledger>(() => ({ customers: [], transactions: [] }));
   const [ready, setReady] = useState(false);
   const [phase, setPhase] = useState<Phase>('IDLE');
@@ -54,13 +54,15 @@ function Index() {
   const [input, setInput] = useState('');
   const [missingAmount, setMissingAmount] = useState('');
   const [newName, setNewName] = useState('');
-  const [newTag, setNewTag] = useState('');
-  const [newPhone, setNewPhone] = useState('');
   const [reminder, setReminder] = useState<{ customer: Customer; amount: number } | null>(null);
   const [summary, setSummary] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const [confirmationAttention, setConfirmationAttention] = useState(false);
+  const [greeted, setGreeted] = useState(false);
   const processTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const voice = useVoice(handleCommand, text => { setPhase('ERROR'); setReply(text); setShowKeyboard(true); }, language, setTranscript);
+  const confirmationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voice = useVoice(handleCommand, text => { setPhase('ERROR'); setReply(text); setVoiceError(text); setShowKeyboard(true); }, language, setTranscript, handleNoisyInput);
   const values = totals(ledger);
   const date = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
 
@@ -68,18 +70,28 @@ function Index() {
     try { const stored = readLedger(); localStorage.setItem(STORAGE_KEY, JSON.stringify(stored)); setLedger(stored); }
     catch { setLedger(seedLedger()); setPhase('ERROR'); setReply('Device storage is unavailable. Enable it to save your entries.'); }
     setReady(true);
-    return () => { if (processTimer.current) clearTimeout(processTimer.current); };
+    return () => { if (processTimer.current) clearTimeout(processTimer.current); if (confirmationTimer.current) clearTimeout(confirmationTimer.current); };
   }, []);
-  function respond(text: string, state: Phase = 'IDLE') { setReply(text); setPhase(state); voice.speak(text); }
+  function clearConfirmationTimer() { if (confirmationTimer.current) clearTimeout(confirmationTimer.current); confirmationTimer.current = null; }
+  function respond(text: string, state: Phase = 'IDLE') {
+    clearConfirmationTimer(); setConfirmationAttention(false); setVoiceError(''); setReply(text); setPhase(state);
+    voice.speak(text, state === 'CONFIRMING' ? () => {
+      confirmationTimer.current = setTimeout(() => {
+        voice.setAlways(false); voice.stop(); setConfirmationAttention(true); setPhase('CONFIRMING');
+        const message = 'Jawaab nahi mila, screen par confirm kar dijiye.'; setReply(message); voice.speak(message);
+      }, 6000);
+    } : undefined);
+  }
   function persist(next: Ledger): boolean {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); setLedger(next); return true; }
     catch { respond('Could not save on this device. Your entry is still a draft. Free up storage and try again.', 'ERROR'); return false; }
   }
-  function cancel() { setDraft(null); setPending(null); setEditing(false); setNewCustomer(null); setReminder(null); respond('Theek hai, entry cancel kar di. Nothing was saved.'); }
-  function askDraft(next: Draft) {
+  function cancel() { clearConfirmationTimer(); setDraft(null); setPending(null); setEditing(false); setNewCustomer(null); setReminder(null); respond('Theek hai, entry cancel kar di. Nothing was saved.'); }
+  function askDraft(next: Draft, corrected = false) {
     setDraft(next); setPending(null); setEditing(false); setReminder(null);
     const action = next.type === 'credit' ? 'udhaar' : next.type === 'payment' ? 'payment' : 'reminder';
-    respond(`${next.customer.name}, ${money(next.amount)} ${action}. Sahi hai?`, 'CONFIRMING');
+    const due = next.dueDate === addDays(new Date(), 1) ? ', kal tak' : next.dueDate ? `, ${new Date(`${next.dueDate}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} tak` : '';
+    respond(corrected ? `Theek hai, ${money(next.amount)}${due}. Sahi hai?` : `${next.customer.name}, ${money(next.amount)} ${action}${due}. Sahi hai?`, 'CONFIRMING');
   }
   function confirm() {
     if (!draft) { respond(pending ? 'Pehle customer aur amount bataiye.' : 'Abhi koi entry confirm karne ke liye nahi hai.'); return; }
@@ -91,7 +103,7 @@ function Index() {
     try {
       const next = commitDraft(ledger, draft);
       if (!persist(next)) return;
-      setExpanded(draft.customer.id); setDraft(null); setNewCustomer(null);
+      voice.playChime('save'); setExpanded(draft.customer.id); setDraft(null); setNewCustomer(null);
       respond(draft.type === 'credit' ? `${money(draft.amount)} udhaar saved for ${draft.customer.name}.` : `${money(draft.amount)} payment saved. ${draft.customer.name} ke ${money(balance(next, draft.customer.id))} baaki hain.`, 'SAVED');
     } catch (error) { respond(error instanceof Error ? error.message : 'Could not save this entry.', 'ERROR'); }
   }
@@ -107,7 +119,7 @@ function Index() {
     if (result.amount === undefined || result.amount <= 0) {
       if (isNew) setNewCustomer(customer);
       setPending({ ...result, customers: [customer], intent: 'MISSING_AMOUNT', action }); setMissingAmount('');
-      respond(`${customer.name} ke liye kitne rupaye?`, 'CONFIRMING'); return;
+      respond(`${customer.name} ka kitna rupaya likhun?`, 'CONFIRMING'); return;
     }
     if (action === 'RECORD_PAYMENT' && result.amount > Math.max(0, balance(ledger, customer.id))) { setPending(null); respond(`Payment pending balance se zyada hai. ${customer.name} ke ${money(balance(ledger, customer.id))} baaki hain.`, 'ERROR'); return; }
     askDraft({ customer, type: action === 'ADD_CREDIT' ? 'credit' : 'payment', amount: result.amount, dueDate: result.dueDate ?? customer.dueDate, ...(isNew || newCustomer?.id === customer.id ? { isNew: true } : {}) });
@@ -119,7 +131,7 @@ function Index() {
       if (result.intent === 'CONFIRM') { confirm(); return; }
       if (result.intent === 'EDIT') {
         if (draft.type === 'reminder') { respond('Reminder confirm ya cancel kijiye.', 'CONFIRMING'); return; }
-        if (result.amount !== undefined && result.amount > 0) askDraft({ ...draft, amount: result.amount });
+        if (result.amount !== undefined && result.amount > 0) askDraft({ ...draft, amount: result.amount }, true);
         else { setEditing(true); respond('Kitne rupaye the? Amount edit kijiye.', 'CONFIRMING'); }
         return;
       }
@@ -141,16 +153,34 @@ function Index() {
     if (result.intent === 'CONFIRM') { confirm(); return; }
     if (result.intent === 'QUERY_PENDING') { setPendingOnly(true); setExpanded(null); respond(`${ledger.customers.filter(c => balance(ledger, c.id) > 0).length} customers ke ${money(values.pending)} baaki hain.`); return; }
     if (result.intent === 'EOD_SUMMARY' || result.intent === 'QUERY_TODAY') { setSummary(true); respond(`Aaj ${money(values.credit)} udhaar, ${money(values.collected)} collection. Total ${money(values.pending)} baaki hain.`); return; }
-    if (result.intent === 'LOW_CONFIDENCE') { respond('Samajh nahi aaya. Customer ka naam, amount, aur udhaar ya payment bataiye.', 'ERROR'); return; }
+    if (result.intent === 'LOW_CONFIDENCE') { handleNoisyInput(cleanText(text)); return; }
     if (result.intent === 'UNKNOWN_CUSTOMER') {
       if (result.action === 'QUERY_BALANCE' || result.action === 'SEND_REMINDER' || result.action === 'RECORD_PAYMENT') { respond('Customer nahi mila. Pehle customer ke liye udhaar entry banaiye.', 'ERROR'); return; }
-      setPending(result); setNewName(result.customerName ?? ''); setNewTag(''); setNewPhone(''); respond('Yeh naya customer hai. Naam check karke add kijiye.', 'CONFIRMING'); return;
+      setPending(result); setNewName((result.customerName ?? '').replace(/\b\w+\b/g, word => word.toLowerCase() === 'ji' ? 'ji' : word.charAt(0).toUpperCase() + word.slice(1))); respond('Is naam ka customer nahi mila. Kya naya customer add karna hai?', 'CONFIRMING'); return;
     }
     if (result.customers.length > 1) { setPending(result); respond('Kaunse Sharma ji? Ramesh Sharma, Flat 402, ya Suresh Sharma, Medical Store?', 'CONFIRMING'); return; }
     const customer = result.customers[0]; if (customer) resolve(result, customer); else respond('Customer nahi mila. Dobara naam bataiye.', 'ERROR');
   }
+  function cleanText(text: string) { return stripWakeWord(text).trim(); }
+  function handleNoisyInput(text = '') {
+    clearConfirmationTimer(); voice.stop(); voice.markNoisy(); setConfirmationAttention(false); setVoiceError('');
+    if (text) setTranscript(text);
+    const message = 'Shor zyada hai, samajh nahi aaya. Thoda paas aake phir boliye.';
+    setPhase('ERROR'); setReply(message); voice.speak(message);
+  }
+  function handleMic() {
+    setVoiceError(''); voice.clearNoisy();
+    if (!greeted && !voice.listening && !voice.isSpeaking) {
+      const greeting = 'Namaste! Munshi ji haazir hai. Bataiye, kya hisaab likhna hai?';
+      setGreeted(true); setReply(greeting); setPhase('IDLE'); voice.speak(greeting, () => voice.toggleMic()); return;
+    }
+    voice.toggleMic();
+  }
   function handleCommand(text: string) {
-    const clean = text.trim(); if (!clean || !ready) return;
+    const clean = cleanText(text); if (!ready) return;
+    clearConfirmationTimer(); setConfirmationAttention(false); setVoiceError(''); voice.clearNoisy();
+    if (text.trim() === 'Simulate Noisy Input') { handleNoisyInput('Simulated noisy input'); return; }
+    if (!clean) { respond('Namaste! Munshi ji haazir hai. Bataiye, kya hisaab likhna hai?'); return; }
     if (processTimer.current) clearTimeout(processTimer.current);
     voice.stop(); window.speechSynthesis?.cancel();
     setTranscript(clean); setPhase('PROCESSING'); setReply('Samajh rahe hain…');
@@ -158,7 +188,7 @@ function Index() {
   }
   function reset() {
     voice.setAlways(false); voice.stop(); window.speechSynthesis?.cancel();
-    if (processTimer.current) clearTimeout(processTimer.current);
+    if (processTimer.current) clearTimeout(processTimer.current); clearConfirmationTimer(); setConfirmationAttention(false); setVoiceError('');
     if (!persist(seedLedger())) return;
     setDraft(null); setPending(null); setNewCustomer(null); setReminder(null); setExpanded(null); setPendingOnly(false); setTranscript(''); setEditing(false); setSummary(false); setResetOpen(false); respond('Demo reset ho gaya. Naya hisaab shuru kijiye.');
   }
@@ -167,34 +197,35 @@ function Index() {
   const pendingCount = ledger.customers.filter(c => balance(ledger, c.id) > 0).length;
   const overdueCount = ledger.customers.filter(c => balance(ledger, c.id) > 0 && c.dueDate && c.dueDate < dayKey()).length;
   function dismissInteraction() {
-    voice.setAlways(false);
+    clearConfirmationTimer(); setConfirmationAttention(false); setVoiceError(''); voice.setAlways(false);
     if (draft || pending) cancel();
     else { setReminder(null); setPhase('IDLE'); setTranscript(''); }
   }
   const keyboardForm = <form className="keyboard-form" onSubmit={e => { e.preventDefault(); handleCommand(input); setInput(''); }}><input autoFocus className="field" aria-label="Type your command" placeholder="Apna hisaab likhiye…" value={input} onChange={e => setInput(e.target.value)} /><Button type="submit" variant="ledger" aria-label="Send command" disabled={busy || !input.trim()}><Send size={17} /></Button></form>;
-  const interactionContent = <div className="interaction-content" aria-live="polite">
+  const interactionContent = <div className={`interaction-content ${confirmationAttention ? 'confirmation-attention' : ''}`} aria-live="polite">
     {transcript && <div className="spoken-line"><span className="spoken-quote">“</span><p>{transcript}</p></div>}
+    {voiceError && <div className="voice-error-banner" role="alert"><p>{voiceError}</p><div><Button variant="draft" onClick={() => setShowDemos(true)}>Demo</Button><Button variant="draft" onClick={() => setShowKeyboard(true)}>Type<Keyboard /></Button></div></div>}
     {draft ? <DraftCard key={`${draft.customer.id}-${draft.amount}-${editing}`} draft={draft} editing={editing} onEdit={() => { setEditing(true); respond('Amount aur due date edit kijiye.', 'CONFIRMING'); }} onChange={askDraft} onConfirm={confirm} onCancel={cancel} />
     : pending?.customers && pending.customers.length > 1 ? <CustomerChoices customers={pending.customers} onChoose={c => resolve(pending, c)} />
     : pending?.intent === 'MISSING_AMOUNT' ? <div className="entry-sheet"><span className="entry-icon"><Plus /></span><p className="dialog-eyebrow mt-5">Just one more thing</p><h2>Kitne rupaye?</h2><p className="reply">{pending.customers[0]?.name}</p><form className="flex gap-2 mt-5" onSubmit={e => { e.preventDefault(); handleCommand(missingAmount); }}><input autoFocus className="field" type="text" inputMode="decimal" aria-label="Missing amount" placeholder="Amount, e.g. 500" value={missingAmount} onChange={e => setMissingAmount(e.target.value)} required /><Button variant="ledger" type="submit" disabled={busy} aria-label="Set amount"><Check /></Button></form><Button variant="ghost" className="mt-3 w-full" onClick={cancel}>Cancel</Button></div>
-    : pending?.intent === 'UNKNOWN_CUSTOMER' ? <div className="entry-sheet"><span className="entry-icon"><UserPlus /></span><p className="dialog-eyebrow mt-5">A new page in your khata</p><h2>Add a new customer.</h2><form onSubmit={e => { e.preventDefault(); if (!newName.trim()) return; const customer: Customer = { id: crypto.randomUUID(), name: newName.trim(), tag: newTag.trim() || 'New customer', phone: newPhone.trim(), dueDate: pending.dueDate ?? null }; setNewCustomer(customer); resolve(pending, customer, true); }}><label className="block mt-5"><span className="field-label">Customer name</span><input className="field" aria-label="New customer name" value={newName} onChange={e => setNewName(e.target.value)} required /></label><div className="form-grid"><label><span className="field-label">Location (optional)</span><input className="field" aria-label="Customer location" value={newTag} onChange={e => setNewTag(e.target.value)} /></label><label><span className="field-label">Phone (optional)</span><input className="field" aria-label="Customer phone" type="tel" value={newPhone} onChange={e => setNewPhone(e.target.value)} /></label></div><Button type="submit" variant="ledger" className="w-full"><UserPlus />Add customer</Button><Button type="button" variant="ghost" className="w-full mt-2" onClick={cancel}>Cancel</Button></form></div>
+    : pending?.intent === 'UNKNOWN_CUSTOMER' ? <div className="entry-sheet"><span className="entry-icon"><UserPlus /></span><p className="dialog-eyebrow mt-5">A new page in your khata</p><h2>Add New Customer?</h2><p className="reply"><strong>{newName}</strong><br />The customer is added only when you confirm the entry.</p><div className="new-customer-actions"><Button variant="ledger" onClick={() => { if (!newName.trim()) return; const customer: Customer = { id: crypto.randomUUID(), name: newName.trim(), tag: 'New customer', phone: '', dueDate: pending.dueDate ?? null }; setNewCustomer(customer); resolve(pending, customer, true); }}><UserPlus />Add</Button><Button variant="draft" onClick={cancel}>Cancel</Button></div></div>
     : reminder ? <ReminderPreview customer={reminder.customer} amount={reminder.amount} />
     : <div className={`voice-response ${phase === 'SAVED' ? 'success-response' : ''}`}>
       {phase === 'SAVED' ? <span className="response-check"><CheckCheck /></span> : phase === 'ERROR' ? <span className="response-check error"><MicOff /></span> : <VoiceWave active={voice.listening || voice.isSpeaking || phase === 'PROCESSING'} />}
       <h2>{voice.listening ? 'Haan, boliye.' : phase === 'PROCESSING' ? 'Ek pal…' : phase === 'SAVED' ? 'Ho gaya.' : phase === 'ERROR' ? 'Phir se bolein?' : 'Theek hai.'}</h2>
-      <p>{voice.listening ? 'Sun rahe hain…' : reply}</p>
+      <p>{voice.listening ? 'Sun rahe hain…' : voiceError ? 'Microphone is unavailable right now.' : reply}</p>
       {(phase === 'SAVED' || phase === 'ERROR') && <Button variant="draft" className="mt-6" onClick={() => { setPhase('IDLE'); setTranscript(''); }}>Theek hai<Check size={15} /></Button>}
     </div>}
     {(draft || pending) && phase === 'ERROR' && <p role="alert" className="interaction-error">{reply}</p>}
     {reminder && <Button variant="ghost" className="w-full mt-3 text-station-foreground" onClick={() => { setReminder(null); setPhase('IDLE'); }}>Done<Check /></Button>}
   </div>;
   const dock = <div className={`voice-dock ${active ? 'active-dock' : ''}`}>
-    <IconControl label="Try demo phrases" station onClick={() => setShowDemos(true)}><Sparkles /></IconControl>
-    <div className="dock-mic"><VoiceTrigger listening={voice.listening} speaking={voice.isSpeaking} busy={busy} onClick={voice.toggleMic} large={!isMobile && !active} /><span>{voice.listening ? 'Sun rahe hain' : voice.isSpeaking ? 'Bol Khata bol raha hai' : 'Bolo, likh lenge.'}</span></div>
+    <AlwaysListenControl always={voice.always} onAlways={voice.setAlways} />
+    <div className="dock-mic"><VoiceTrigger listening={voice.listening} speaking={voice.isSpeaking} busy={busy} noisy={voice.noisy} onClick={handleMic} large={!isMobile && !active} /><span>{voice.listening ? 'Sun rahe hain' : voice.isSpeaking ? 'Munshi ji bol raha hai' : 'Bolo, likh lenge.'}</span></div>
     <IconControl label="Toggle keyboard" station expanded={showKeyboard} onClick={() => setShowKeyboard(!showKeyboard)}><Keyboard /></IconControl>
   </div>;
   return <TooltipProvider delayDuration={250}><div className="counter-app">
-    <header className="counter-header"><a href="/" className="brand" aria-label="Bol Khata home"><span className="brand-mark"><BookOpen strokeWidth={2} /></span><span>bol khata<span className="brand-period">.</span></span></a><div className="counter-navigation"><span className="nav-current"><BookOpen size={15} />Khata</span><Button variant="ghost" onClick={() => setSummary(true)}><Clock3 size={15} />Aaj ka hisaab</Button></div><div className="header-end"><span className="header-date">{date}</span><IconControl label="Settings" onClick={() => setSettingsOpen(true)}><Settings2 /></IconControl></div></header>
+    <header className="counter-header"><a href="/" className="brand" aria-label="Munshi ji home"><span className="brand-mark"><BookOpen strokeWidth={2} /></span><span>Munshi ji<span className="brand-period">.</span></span></a><div className="counter-navigation"><span className="nav-current"><BookOpen size={15} />Khata</span><Button variant="ghost" onClick={() => setSummary(true)}><Clock3 size={15} />Aaj ka hisaab</Button></div><div className="header-end"><span className="header-date">{date}</span><Button variant="outline" className="demo-trigger" onClick={() => setShowDemos(true)}><Sparkles />Demo</Button><IconControl label="Settings" onClick={() => setSettingsOpen(true)}><Settings2 /></IconControl></div></header>
     <div className="counter-workspace">
       <main className="ledger-pane">
         <section className="money-focus" aria-label="Outstanding money"><div className="money-label"><span className="small-dot" />Aana baaki hai</div><div className="outstanding-amount" data-testid="total-pending">{money(values.pending)}</div><div className="money-context"><span>{pendingCount} {pendingCount === 1 ? 'customer' : 'customers'} · Total outstanding</span>{overdueCount > 0 && <span className="overdue-chip"><span className="small-dot" />{overdueCount} overdue</span>}</div>
@@ -212,9 +243,9 @@ function Index() {
       </aside>
     </div>
     {isMobile && showKeyboard && !active && <div className="mobile-keyboard">{keyboardForm}<Button variant="ghost" aria-label="Close keyboard" onClick={() => setShowKeyboard(false)}><X /></Button></div>}
-    {isMobile && <Dialog open={active && !summary && !showDemos && !settingsOpen && !resetOpen} onOpenChange={open => { if (!open) dismissInteraction(); }}><DialogContent className="interaction-dialog"><DialogHeader className="sr-only"><DialogTitle>Bol Khata voice entry</DialogTitle><DialogDescription>Review your khata entry before confirming.</DialogDescription></DialogHeader>{interactionContent}{showKeyboard && keyboardForm}<div className="interaction-tools"><IconControl label="Try demo phrases" onClick={() => setShowDemos(true)}><Sparkles /></IconControl><VoiceTrigger listening={voice.listening} speaking={voice.isSpeaking} busy={busy} onClick={voice.toggleMic} /><IconControl label="Toggle keyboard" expanded={showKeyboard} onClick={() => setShowKeyboard(!showKeyboard)}><Keyboard /></IconControl></div></DialogContent></Dialog>}
+    {isMobile && <Dialog open={active && !summary && !showDemos && !settingsOpen && !resetOpen} onOpenChange={open => { if (!open) dismissInteraction(); }}><DialogContent className="interaction-dialog"><DialogHeader className="sr-only"><DialogTitle>Munshi ji voice entry</DialogTitle><DialogDescription>Review your khata entry before confirming.</DialogDescription></DialogHeader>{interactionContent}{showKeyboard && keyboardForm}<div className="interaction-tools"><AlwaysListenControl always={voice.always} onAlways={voice.setAlways} /><VoiceTrigger listening={voice.listening} speaking={voice.isSpeaking} busy={busy} noisy={voice.noisy} onClick={handleMic} /><IconControl label="Toggle keyboard" expanded={showKeyboard} onClick={() => setShowKeyboard(!showKeyboard)}><Keyboard /></IconControl></div></DialogContent></Dialog>}
     <DemoDialog open={showDemos} onOpenChange={setShowDemos} utterances={utterances} busy={busy} onCommand={handleCommand} />
-    <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} language={language} onLanguage={value => { voice.setAlways(false); setLanguage(value); }} always={voice.always} onAlways={voice.setAlways} muted={voice.muted} onMuted={voice.setMuted} onReset={() => { setSettingsOpen(false); setResetOpen(true); }} />
+    <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} language={language} onLanguage={value => { voice.setAlways(false); setLanguage(value); }} muted={voice.muted} onMuted={voice.setMuted} onReset={() => { setSettingsOpen(false); setResetOpen(true); }} />
     <SummaryModal open={summary} onClose={() => setSummary(false)} ledger={ledger} />
     <Dialog open={resetOpen} onOpenChange={setResetOpen}><DialogContent><DialogHeader><span className="dialog-eyebrow">A fresh start</span><DialogTitle>Reset demo khata?</DialogTitle><DialogDescription>Your entries will be removed from this device and the four sample accounts restored.</DialogDescription></DialogHeader><div className="flex gap-3 mt-4"><Button variant="draft" className="flex-1" onClick={() => setResetOpen(false)}><X />Cancel</Button><Button variant="destructive" size="lg" className="flex-1 h-12" onClick={reset}><RotateCcw />Reset Demo</Button></div></DialogContent></Dialog>
   </div></TooltipProvider>;

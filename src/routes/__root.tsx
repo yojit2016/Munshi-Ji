@@ -81,9 +81,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Bol Khata — Voice Udhaar Ledger" },
+      { title: "Munshi ji — Voice Udhaar Ledger" },
       { name: "description", content: "Your shop’s hands-free credit ledger. Speak, confirm, and keep your hisaab in one place." },
-      { property: "og:title", content: "Bol Khata — Voice Udhaar Ledger" },
+      { property: "og:title", content: "Munshi ji — Voice Udhaar Ledger" },
       { property: "og:description", content: "A local, voice-first udhaar ledger for your shop." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

@@ -10,8 +10,8 @@ export function VoiceWave({ active = false }: { active?: boolean }) {
     <path d="M0 99H62C80 99 84 97 102 97C120 97 108 112 127 112C149 112 137 85 157 85C179 85 163 130 184 130C206 130 191 64 212 64C234 64 221 144 242 144C264 144 250 78 270 78C292 78 280 116 301 116C320 116 314 98 333 98C352 98 352 99 369 99H440" />
   </svg>;
 }
-export function VoiceTrigger({ listening, speaking, busy, onClick, large = false }: { listening: boolean; speaking: boolean; busy: boolean; onClick: () => void; large?: boolean }) {
-  return <div className={`voice-trigger-wrap ${large ? 'large' : ''} ${listening ? 'listening' : ''} ${speaking ? 'speaking' : ''}`}>
+export function VoiceTrigger({ listening, speaking, busy, onClick, large = false, noisy = false }: { listening: boolean; speaking: boolean; busy: boolean; onClick: () => void; large?: boolean; noisy?: boolean }) {
+  return <div className={`voice-trigger-wrap ${large ? 'large' : ''} ${listening ? 'listening' : ''} ${speaking ? 'speaking' : ''} ${noisy ? 'uncertain' : ''}`}>
     <span className="voice-ring ring-one" /><span className="voice-ring ring-two" />
     <Button variant="mic" className="voice-trigger" onClick={onClick} disabled={busy} aria-label={listening ? 'Stop listening' : 'Start listening'} title={listening ? 'Stop listening' : 'Start listening'}>{listening ? <Square fill="currentColor" /> : speaking ? <AudioLines /> : <Mic strokeWidth={1.7} />}</Button>
   </div>;

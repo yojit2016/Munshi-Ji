@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractAmount, matchCustomers, parseHinglish } from './hinglishParser';
+import { extractAmount, matchCustomers, parseHinglish, stripWakeWord } from './hinglishParser';
 import { balance, commitDraft, seedLedger, totals, type Draft } from './ledger';
 const now = new Date('2026-11-29T12:00:00');
 const ledger = seedLedger(now);
@@ -20,6 +20,15 @@ describe('Hinglish parser', () => {
   it('detects the end-of-day summary', () => expect(parseHinglish('Aaj ka hisaab batao', ledger.customers).intent).toBe('EOD_SUMMARY'));
   it('asks about unknown customers', () => expect(parseHinglish('Amit ne 500 ka saman liya', ledger.customers).intent).toBe('UNKNOWN_CUSTOMER'));
   it('asks for a missing amount', () => expect(parseHinglish('Ramesh Sharma ne saman liya', ledger.customers).intent).toBe('MISSING_AMOUNT'));
+  it('locks Mehta ji in context when the amount is missing', () => {
+    const result = parseHinglish('Mehta ji ne saman liya', ledger.customers);
+    expect(result.intent).toBe('MISSING_AMOUNT'); expect(result.customers[0]?.id).toBe('mehta');
+  });
+  it('recognizes Patel ji as an unknown credit customer', () => {
+    const result = parseHinglish('Patel ji ne 300 liya', ledger.customers);
+    expect(result.intent).toBe('UNKNOWN_CUSTOMER'); expect(result.action).toBe('ADD_CREDIT'); expect(result.amount).toBe(300);
+  });
+  it('removes the Munshi ji wake word before parsing', () => expect(stripWakeWord('Munshi ji, Mehta ji ne 300 liya')).toBe('Mehta ji ne 300 liya'));
 });
 describe('local ledger', () => {
   it('preloads the requested balances', () => expect(ledger.customers.map(c => balance(ledger, c.id))).toEqual([1200, 800, 0, 0]));

@@ -10,6 +10,9 @@ export function normalize(input: string): string {
   for (const [native, roman] of Object.entries(devanagari).sort((a, b) => b[0].length - a[0].length)) text = text.split(native).join(` ${roman} `);
   return text.replace(/[,₹]/g, '').replace(/[?.!।-]/g, ' ').replace(/\s+/g, ' ').trim();
 }
+export function stripWakeWord(input: string): string {
+  return input.replace(/^\s*(?:hey\s+)?munshi\s+ji\b[\s,:-]*/i, '');
+}
 export function extractAmount(input: string): number | undefined {
   const text = normalize(input);
   const digits = text.match(/\b(\d+(?:\.\d{1,2})?)\b/);
