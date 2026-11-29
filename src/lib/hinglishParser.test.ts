@@ -28,6 +28,88 @@ describe('Hinglish parser', () => {
     const result = parseHinglish('Patel ji ne 300 liya', ledger.customers);
     expect(result.intent).toBe('UNKNOWN_CUSTOMER'); expect(result.action).toBe('ADD_CREDIT'); expect(result.amount).toBe(300);
   });
+  it('parses bare unknown name with future repayment verb: "Sonu ke 500 , kal lautaega"', () => {
+    const result = parseHinglish('Sonu ke 500 , kal lautaega', ledger.customers, false, now);
+    expect(result.intent).toBe('UNKNOWN_CUSTOMER');
+    expect(result.pendingIntent).toBe('ADD_CREDIT');
+    expect(result.action).toBe('ADD_CREDIT');
+    expect(result.newCustomerName).toBe('Sonu');
+    expect(result.customerName).toBe('Sonu');
+    expect(result.amount).toBe(500);
+    expect(result.dueDate).toBe('2026-11-30');
+  });
+  it('transliterates and parses Devanagari bare credit phrase: "सोनू के 500 कल लौटाएगा"', () => {
+    const result = parseHinglish('सोनू के 500 कल लौटाएगा', ledger.customers, false, now);
+    expect(result.text).toBe('sonu ke 500 kal lautaega');
+    expect(result.intent).toBe('UNKNOWN_CUSTOMER');
+    expect(result.pendingIntent).toBe('ADD_CREDIT');
+    expect(result.newCustomerName).toBe('Sonu');
+    expect(result.amount).toBe(500);
+    expect(result.dueDate).toBe('2026-11-30');
+  });
+  it('parses "Raju ka dedh sau kal wapas karega" as ADD_CREDIT for 150', () => {
+    const result = parseHinglish('Raju ka dedh sau kal wapas karega', ledger.customers, false, now);
+    expect(result.intent).toBe('UNKNOWN_CUSTOMER');
+    expect(result.pendingIntent).toBe('ADD_CREDIT');
+    expect(result.newCustomerName).toBe('Raju');
+    expect(result.amount).toBe(150);
+    expect(result.dueDate).toBe('2026-11-30');
+  });
+  it('treats bare "<Name> ke <amount>" as credit and past-tense verbs as payment', () => {
+    const credit = parseHinglish('Mehta ji ke 250', ledger.customers, false, now);
+    expect(credit.intent).toBe('ADD_CREDIT');
+    expect(credit.amount).toBe(250);
+    expect(credit.customers[0]?.id).toBe('mehta');
+
+    const payment = parseHinglish('Mehta ji ne 250 jama kar diye', ledger.customers, false, now);
+    expect(payment.intent).toBe('RECORD_PAYMENT');
+    expect(payment.amount).toBe(250);
+  });
+  it('classifies "Gupta ji ka total kitna hua" as QUERY_BALANCE with exact spokenReply', () => {
+    const result = parseHinglish('Gupta ji ka total kitna hua', ledger.customers, false, now, ledger);
+    expect(result.intent).toBe('QUERY_BALANCE');
+    expect(result.customers.map(c => c.id)).toEqual(['gupta']);
+    expect(result.spokenReply).toBe('Gupta ji ka total baaki ₹800 hai.');
+  });
+  it('classifies Devanagari "गुप्ता जी का टोटल कितना हुआ" as QUERY_BALANCE with exact spokenReply', () => {
+    const result = parseHinglish('गुप्ता जी का टोटल कितना हुआ', ledger.customers, false, now, ledger);
+    expect(result.text).toBe('gupta ji ka total kitna hua');
+    expect(result.intent).toBe('QUERY_BALANCE');
+    expect(result.customers.map(c => c.id)).toEqual(['gupta']);
+    expect(result.spokenReply).toBe('Gupta ji ka total baaki ₹800 hai.');
+  });
+  it('prioritizes customer balance queries over summary/today/missing-amount and handles zero balance', () => {
+    const zeroResult = parseHinglish('Ramesh Sharma ka बैलेंस हिसाब बताओ', ledger.customers, false, now, ledger);
+    expect(zeroResult.intent).toBe('QUERY_BALANCE');
+    expect(zeroResult.customers.map(c => c.id)).toEqual(['ramesh']);
+    expect(zeroResult.spokenReply).toBe('Ramesh Sharma ka koi paisa baaki nahi hai.');
+
+    const udhaarQuery = parseHinglish('Gupta ji ka udhaar kitna hai', ledger.customers, false, now, ledger);
+    expect(udhaarQuery.intent).toBe('QUERY_BALANCE');
+    expect(udhaarQuery.spokenReply).toBe('Gupta ji ka total baaki ₹800 hai.');
+  });
+  it.each([
+    'Kis-kis ka paisa baaki hai?',
+    'किस-किस का पैसा बाकी है',
+    'kiske paise baaki hai',
+    'kaun kaun ka baaki hai',
+    'sabka baaki batao',
+    'pending list',
+    'who owes money',
+  ])('classifies "%s" as QUERY_PENDING with dynamic spokenReply', query => {
+    const result = parseHinglish(query, ledger.customers, false, now, ledger);
+    expect(result.intent).toBe('QUERY_PENDING');
+    expect(result.newCustomerName).toBeUndefined();
+    expect(result.spokenReply).toBe(
+      'Abhi 2 customers ka paisa baaki hai: Mehta ji ka 1200 rupaye, aur Gupta ji ka 800 rupaye. Kul 2000 rupaye baaki hai.',
+    );
+  });
+  it('returns clear pending message when nobody owes money', () => {
+    const clearLedger = { ...ledger, transactions: [] };
+    const result = parseHinglish('Kis-kis ka paisa baaki hai?', clearLedger.customers, false, now, clearLedger);
+    expect(result.intent).toBe('QUERY_PENDING');
+    expect(result.spokenReply).toBe('Abhi kisi ka paisa baaki nahi hai.');
+  });
   it('removes the Munshi ji wake word before parsing', () => expect(stripWakeWord('Munshi ji, Mehta ji ne 300 liya')).toBe('Mehta ji ne 300 liya'));
 });
 describe('local ledger', () => {
