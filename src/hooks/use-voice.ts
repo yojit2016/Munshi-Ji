@@ -6,6 +6,9 @@ export const languages: Record<string, string> = { Hinglish: 'hi-IN', Hindi: 'hi
 export function useVoice(onCommand: (text: string) => void, onError: (text: string) => void, language: string, onTranscript: (text: string) => void) {
   const [listening, setListening] = useState(false);
   const [always, setAlwaysState] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [muted, setMutedState] = useState(false);
+  const mute = useRef(false);
   const recognition = useRef<Recognition | null>(null);
   const speaking = useRef(false);
   const speechVersion = useRef(0);
@@ -59,25 +62,31 @@ export function useVoice(onCommand: (text: string) => void, onError: (text: stri
   const speak = useCallback((text: string) => {
     const version = ++speechVersion.current;
     speaking.current = true; stop();
-    if (!('speechSynthesis' in window)) { speaking.current = false; if (auto.current) timer.current = setTimeout(() => startRef.current(), 500); return; }
+    if (mute.current) { speaking.current = false; setIsSpeaking(false); if (auto.current) timer.current = setTimeout(() => startRef.current(), 450); return; }
+    setIsSpeaking(true);
+    if (!('speechSynthesis' in window)) { speaking.current = false; setIsSpeaking(false); if (auto.current) timer.current = setTimeout(() => startRef.current(), 500); return; }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     const voices = window.speechSynthesis.getVoices();
     const preferred = voices.find(v => v.lang === 'hi-IN') ?? voices.find(v => v.lang === 'en-IN');
     if (preferred) utterance.voice = preferred;
     utterance.lang = preferred?.lang ?? 'hi-IN'; utterance.rate = 1.05;
-    const resume = () => { if (speechVersion.current !== version) return; speaking.current = false; if (mounted.current && auto.current) { clearTimer(); timer.current = setTimeout(() => startRef.current(), 450); } };
+    const resume = () => { if (speechVersion.current !== version) return; speaking.current = false; if (mounted.current) setIsSpeaking(false); if (mounted.current && auto.current) { clearTimer(); timer.current = setTimeout(() => startRef.current(), 450); } };
     utterance.onend = resume; utterance.onerror = resume;
     window.speechSynthesis.speak(utterance);
   }, [clearTimer, stop]);
   const toggleMic = useCallback(() => {
     if (active.current) { auto.current = false; setAlwaysState(false); stop(); }
-    else { speechVersion.current++; window.speechSynthesis?.cancel(); speaking.current = false; start(); }
+    else { speechVersion.current++; window.speechSynthesis?.cancel(); speaking.current = false; setIsSpeaking(false); start(); }
   }, [start, stop]);
   const setAlways = useCallback((value: boolean) => {
     auto.current = value; setAlwaysState(value);
     if (value) start(); else stop();
   }, [start, stop]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; auto.current = false; recognition.current?.abort(); clearTimer(); window.speechSynthesis?.cancel(); }; }, [clearTimer]);
-  return { listening, always, setAlways, toggleMic, speak, stop };
+  const setMuted = useCallback((value: boolean) => {
+    mute.current = value; setMutedState(value);
+    if (value) { speechVersion.current++; window.speechSynthesis?.cancel(); speaking.current = false; setIsSpeaking(false); if (auto.current && !active.current) { clearTimer(); timer.current = setTimeout(() => startRef.current(), 450); } }
+  }, [clearTimer]);
+  return { listening, always, setAlways, toggleMic, speak, stop, muted, setMuted, isSpeaking };
 }

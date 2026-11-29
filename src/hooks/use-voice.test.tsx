@@ -32,6 +32,26 @@ function setup() {
   return { ...hook, onCommand, onTranscript, speak };
 }
 describe('voice safety', () => {
+  it('Mute Voice stops spoken replies without disabling microphone input', () => {
+    const { result, speak, onCommand } = setup();
+    act(() => result.current.setMuted(true));
+    act(() => result.current.speak('Sahi hai?'));
+    expect(speak).not.toHaveBeenCalled();
+    expect(result.current.isSpeaking).toBe(false);
+    act(() => result.current.toggleMic());
+    const recognition = MockRecognition.current; if (!recognition) throw new Error('Mic did not start');
+    act(() => recognition.emit('Ramesh Sharma', true));
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith('Ramesh Sharma');
+  });
+  it('shows speaking feedback until the spoken reply ends', () => {
+    const { result, speak } = setup();
+    act(() => result.current.speak('Sahi hai?'));
+    expect(result.current.isSpeaking).toBe(true);
+    const utterance: MockUtterance | undefined = speak.mock.calls[0]?.[0];
+    if (!utterance) throw new Error('No reply');
+    act(() => utterance.onend?.());
+    expect(result.current.isSpeaking).toBe(false);
+  });
   it('never runs interim recognition as a command', () => {
     const { result, onCommand, onTranscript } = setup();
     act(() => result.current.toggleMic());
