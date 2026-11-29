@@ -124,7 +124,8 @@
 .customer-search input::placeholder { color: var(--muted-foreground); }
 .ledger-column-labels { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted-foreground); border-bottom: 1px solid var(--border); padding-bottom: 10px; padding-right: 28px; }
 .customer-list { width: 100%; }
-.customer-item { border-bottom: 1px solid var(--border); }
+.customer-item { border-bottom: 1px solid var(--border); transition: background-color 180ms; }
+.customer-item.is-expanded { background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .customer-row { width: 100%; padding: 20px 0; min-height: 92px; height: auto; border-radius: 0; display: flex; justify-content: space-between; gap: 14px; text-align: left; white-space: normal; background: transparent; }
 .customer-row:hover { background: var(--muted); }
 .customer-identity { display: flex; gap: 13px; align-items: center; min-width: 0; }
